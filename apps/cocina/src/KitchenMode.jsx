@@ -638,13 +638,25 @@ export function KitchenMode({auth}){
   },[unacknowledgedPreparingKey,audioReady])
 
 
+  const refreshKitchenSession=async()=>{
+    try{
+      const {error}=await supabase.auth.refreshSession()
+      if(error)console.error('Kitchen session refresh error',error)
+      return !error
+    }catch(error){
+      console.error('Kitchen session refresh exception',error)
+      return false
+    }
+  }
+
   const acknowledgeOrder=async order=>{
     if(!order?.id||order.status!=='preparing'||order.kitchen_acknowledged_at)return true
     // Invalidate any snapshot that may have started before this acknowledgement,
     // so a stale response cannot paint the ticket red again.
     loadRequestRef.current+=1
     const acknowledgedAt=new Date().toISOString()
-    const {data,error}=await supabase
+
+    const persistAcknowledgement=()=>supabase
       .from('orders')
       .update({kitchen_acknowledged_at:acknowledgedAt})
       .eq('id',order.id)
@@ -652,12 +664,33 @@ export function KitchenMode({auth}){
       .eq('status','preparing')
       .select('id,kitchen_acknowledged_at')
       .maybeSingle()
-    if(error){
-      console.error('Kitchen acknowledge error',error)
-      alert('No pudimos marcar el pedido como enterado. Revisa la conexión e intenta nuevamente.')
+
+    let {data,error}=await persistAcknowledgement()
+
+    // PostgREST can legitimately return 0 updated rows without an error when RLS
+    // blocks the write. A stale browser session can also cause this on one device.
+    // Refresh the JWT once and retry before reporting the real permission problem.
+    if(!error&&!data){
+      await refreshKitchenSession()
+      ;({data,error}=await persistAcknowledgement())
+    }
+
+    if(error||!data?.kitchen_acknowledged_at){
+      console.error('Kitchen acknowledge was not persisted',{
+        error,
+        orderId:order.id,
+        branch,
+        userId:auth.user?.id||null,
+        returnedRow:data||null
+      })
+      alert(error
+        ?`No pudimos marcar el pedido como Enterado. ${error.message||'Revisa la conexión e intenta nuevamente.'}`
+        :'Esta sesión de Cocina no tiene permiso para guardar Enterado. Cierra sesión en esta computadora, vuelve a entrar con la cuenta correcta de la sucursal y prueba otra vez.')
+      await load({silent:true})
       return false
     }
-    const stamp=data?.kitchen_acknowledged_at||acknowledgedAt
+
+    const stamp=data.kitchen_acknowledged_at
     setOrders(current=>current.map(o=>String(o.id)===String(order.id)?{...o,kitchen_acknowledged_at:stamp}:o))
     setDetailOrder(current=>current&&String(current.id)===String(order.id)?{...current,kitchen_acknowledged_at:stamp}:current)
     load({silent:true})
@@ -670,13 +703,37 @@ export function KitchenMode({auth}){
       alert('Primero toca MUTE · Enterado en este pedido. Así Cocina confirma que ya lo vio antes de marcarlo listo.')
       return false
     }
-    const {error}=await supabase.from('orders').update({status}).eq('id',id)
-    if(error){
-      console.error('Kitchen status update error',error)
-      alert('No pudimos actualizar el estado del pedido. Revisa la conexión e intenta nuevamente.')
+
+    const persistStatus=()=>supabase
+      .from('orders')
+      .update({status})
+      .eq('id',id)
+      .eq('branch_id',branch)
+      .select('id,status')
+      .maybeSingle()
+
+    let {data,error}=await persistStatus()
+    if(!error&&!data){
+      await refreshKitchenSession()
+      ;({data,error}=await persistStatus())
+    }
+
+    if(error||!data||data.status!==status){
+      console.error('Kitchen status update was not persisted',{
+        error,
+        orderId:id,
+        requestedStatus:status,
+        branch,
+        userId:auth.user?.id||null,
+        returnedRow:data||null
+      })
+      alert(error
+        ?`No pudimos actualizar el pedido. ${error.message||'Revisa la conexión e intenta nuevamente.'}`
+        :'Esta sesión de Cocina no tiene permiso para cambiar el estado del pedido. Cierra sesión en esta computadora, vuelve a entrar con la cuenta correcta de la sucursal y prueba otra vez.')
       await load({silent:true})
       return false
     }
+
     await load()
     return true
   }
