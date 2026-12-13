@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react'
+import React,{useEffect,useRef,useState} from 'react'
 import {KitchenGate,KitchenMode} from './KitchenMode.jsx'
 import {supabase,supabaseConfigured} from './supabase'
 
@@ -6,6 +6,8 @@ function useAuth(){
   const [session,setSession]=useState(null)
   const [profile,setProfile]=useState(null)
   const [loading,setLoading]=useState(supabaseConfigured)
+
+  const currentUserIdRef=useRef(null)
 
   useEffect(()=>{
     if(!supabase){
@@ -15,46 +17,63 @@ function useAuth(){
 
     let alive=true
 
-    supabase.auth.getSession()
-      .then(({data,error})=>{
-        if(!alive)return
+    const initialize=async()=>{
+      const {data,error}=await supabase.auth.getSession()
 
-        if(error){
-          console.error('Kitchen session load error',error)
-          setSession(null)
-          setProfile(null)
-          setLoading(false)
-          return
-        }
+      if(!alive)return
 
-        setSession(data.session||null)
-
-        if(!data.session){
-          setProfile(null)
-          setLoading(false)
-        }
-      })
-      .catch(error=>{
+      if(error){
         console.error('Kitchen session load error',error)
 
-        if(!alive)return
-
+        currentUserIdRef.current=null
         setSession(null)
         setProfile(null)
         setLoading(false)
-      })
+        return
+      }
+
+      const next=data.session||null
+
+      currentUserIdRef.current=next?.user?.id||null
+      setSession(next)
+
+      if(!next){
+        setProfile(null)
+        setLoading(false)
+      }
+    }
+
+    initialize()
 
     const {data:{subscription}}=
       supabase.auth.onAuthStateChange((_event,next)=>{
         if(!alive)return
 
+        const nextUserId=next?.user?.id||null
+        const userChanged=
+          currentUserIdRef.current!==nextUserId
+
+        currentUserIdRef.current=nextUserId
+
         setSession(next||null)
 
-        if(next){
-          setLoading(true)
-        }else{
+        if(!next){
           setProfile(null)
           setLoading(false)
+          return
+        }
+
+        /*
+         * Supabase puede emitir eventos de Auth cuando el navegador
+         * vuelve a esta pestaña o refresca el token.
+         *
+         * Si sigue siendo exactamente el mismo usuario, conservamos
+         * el acceso de cocina que ya cargamos y NO mostramos otra vez
+         * "Comprobando acceso...".
+         */
+        if(userChanged){
+          setProfile(null)
+          setLoading(true)
         }
       })
 
@@ -67,7 +86,9 @@ function useAuth(){
   useEffect(()=>{
     if(!supabase)return
 
-    if(!session?.user){
+    const user=session?.user
+
+    if(!user){
       setProfile(null)
       setLoading(false)
       return
@@ -102,8 +123,8 @@ function useAuth(){
         console.error(
           'Kitchen access not found',
           {
-            userId:session.user.id,
-            email:session.user.email
+            userId:user.id,
+            email:user.email
           }
         )
 
